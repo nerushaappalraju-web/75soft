@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>75 Soft Challenge Tracker</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+        .challenge-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+            gap: 1.5rem;
+        }
+        .day-card {
+            transition: all 0.2s ease-in-out;
+        }
+        .day-card.completed {
+            background-color: #dcfce7;
+            border-color: #4ade80;
+        }
+        .week-sticker {
+            opacity: 0;
+            transition: opacity 0.5s ease-in-out;
+            transform: rotate(-10deg);
+        }
+        .week-sticker.visible {
+            opacity: 1;
+        }
+        .profile-tab {
+            cursor: pointer;
+            transition: all 0.2s ease-in-out;
+        }
+        .profile-tab.active {
+            border-color: #4f46e5;
+            background-color: #eef2ff;
+            color: #4f46e5;
+        }
+        .participant-card {
+            display: none;
+        }
+        .participant-card.active {
+            display: block;
+        }
+        .achievement-card {
+            filter: grayscale(1);
+            opacity: 0.6;
+            transition: all 0.3s ease-in-out;
+        }
+        .achievement-card.unlocked {
+            filter: grayscale(0);
+            opacity: 1;
+            transform: scale(1.02);
+        }
+        /* Confirmation Modal Styles */
+        #confirm-modal-overlay {
+            transition: opacity 0.2s ease-in-out;
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-6 lg:p-8">
+    <div id="app-container" class="max-w-7xl mx-auto">
+        <!-- Header -->
+        <header class="text-center mb-8">
+            <h1 class="text-4xl font-bold text-gray-800">75 Soft Challenge Tracker</h1>
+            <p class="text-gray-500 mt-2">Track your progress together. Monday to Friday for 15 weeks!</p>
+        </header>
+
+        <!-- Loading Indicator -->
+        <div id="loader" class="text-center py-10">
+            <svg class="animate-spin h-8 w-8 text-indigo-600 mx-auto" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            <p class="mt-2 text-gray-600">Loading your challenge board...</p>
+        </div>
+        
+        <!-- Main Content -->
+        <div id="challenge-board" class="hidden">
+            <!-- Profile Tabs -->
+            <div id="profile-tabs" class="flex flex-wrap justify-center items-center mb-6 border-b border-gray-200">
+                <!-- Tabs will be injected here -->
+            </div>
+
+            <div id="participants-section">
+                <!-- Participant cards will be injected here -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Confirmation Modal -->
+    <div id="confirm-modal-overlay" class="fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center p-4 hidden z-50">
+        <div id="confirm-modal" class="bg-white rounded-lg shadow-xl w-full max-w-sm p-6 transform transition-all scale-95 opacity-0">
+            <h3 class="text-lg font-bold text-gray-800" id="confirm-modal-title">Are you sure?</h3>
+            <p class="text-gray-600 mt-2" id="confirm-modal-body">This action cannot be undone.</p>
+            <div class="mt-6 flex justify-end space-x-3">
+                <button id="confirm-modal-cancel" class="px-4 py-2 bg-gray-200 text-gray-800 rounded-md font-semibold hover:bg-gray-300 transition">Cancel</button>
+                <button id="confirm-modal-confirm" class="px-4 py-2 bg-red-600 text-white rounded-md font-semibold hover:bg-red-700 transition">Delete</button>
+            </div>
+        </div>
+    </div>
+
+
+    <script type="module">
+        // Firebase Imports
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, onSnapshot, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- DO NOT EDIT THESE ---
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-75-soft-challenge';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        // -------------------------
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        const TOTAL_WEEKS = 15;
+        const DAYS_PER_WEEK = 5;
+
+        // Firestore document reference (publicly shared)
+        const challengeDocRef = doc(db, `/artifacts/${appId}/public/data/challenge/tracker`);
+
+        // Default state for the first time the app is loaded
+        function getDefaultState() {
+            return {
+                participants: [
+                    { id: Date.now(), name: 'Participant 1', goals: ['Workout for 45 mins', 'Read 10 pages', 'Drink 3L of water'], progress: {} },
+                ],
+                activeParticipantId: 0
+            };
+        }
+        
+        function getNewParticipant(id, count) {
+            return { id, name: `Participant ${count}`, goals: ['New Goal'], progress: {} };
+        }
+
+        // Main state object
+        let appState = getDefaultState();
+
+        // Save state to Firestore
+        async function saveState() {
+            try {
+                // Before saving, ensure activeParticipantId is valid
+                if (!appState.participants.some(p => p.id === appState.activeParticipantId)) {
+                    appState.activeParticipantId = appState.participants.length > 0 ? appState.participants[0].id : null;
+                }
+                await setDoc(challengeDocRef, appState);
+            } catch (error) {
+                console.error("Error saving state to Firestore: ", error);
+            }
+        }
+        
+        // Define achievements
+        const achievements = {
+            'first_coin': { title: 'First Coin!', description: 'Earn your very first coin.' },
+            'ten_coins': { title: 'Coin Collector', description: 'Earn 10 coins.' },
+            'first_week': { title: 'Week 1 Complete', description: 'Finish your first full week.' },
+            'five_weeks': { title: '5 Week Streak!', description: 'Complete 5 weeks of the challenge.' },
+            'twenty_five_days': { title: 'Day 25!', description: 'You\'ve completed 25 days! A third of the way there.' }
+        };
+
+        // Render functions
+        function render() {
+            if (!appState.participants) return;
+
+            renderTabs();
+            renderParticipantCards();
+            
+            document.getElementById('loader').classList.add('hidden');
+            document.getElementById('challenge-board').classList.remove('hidden');
+        }
+
+        function renderTabs() {
+            const tabsContainer = document.getElementById('profile-tabs');
+            const participantTabs = appState.participants.map(p => `
+                <button 
+                    class="profile-tab font-semibold py-3 px-6 border-b-2 ${appState.activeParticipantId === p.id ? 'active' : 'border-transparent text-gray-500 hover:text-gray-700'}"
+                    data-action="switch-profile"
+                    data-participant-id="${p.id}"
+                >
+                    ${p.name}
+                </button>
+            `).join('');
+            
+            const addParticipantButton = `
+                <button data-action="add-participant" class="ml-4 px-3 py-1.5 text-sm bg-indigo-500 text-white font-semibold rounded-full hover:bg-indigo-600 transition-colors flex items-center">
+                     <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path></svg>
+                    Add
+                </button>`;
+
+            tabsContainer.innerHTML = participantTabs + addParticipantButton;
+        }
+        
+        function renderParticipantCards() {
+            const participantsSection = document.getElementById('participants-section');
+            if (appState.participants.length === 0) {
+                 participantsSection.innerHTML = `
+                    <div class="text-center py-16 bg-white rounded-lg shadow-md">
+                        <h2 class="text-2xl font-semibold text-gray-700">No Participants Yet!</h2>
+                        <p class="text-gray-500 mt-2">Click the "Add" button above to get started.</p>
+                    </div>
+                 `;
+            } else {
+                 participantsSection.innerHTML = appState.participants.map(p => renderParticipantCard(p)).join('');
+            }
+        }
+
+        function renderParticipantCard(participant) {
+            const coins = Object.values(participant.progress).filter(day => day.completed).length;
+            
+            let weeksHtml = '';
+            for (let i = 1; i <= TOTAL_WEEKS; i++) {
+                weeksHtml += renderWeek(participant, i);
+            }
+
+            return `
+                <div class="participant-card ${appState.activeParticipantId === participant.id ? 'active' : ''}" id="participant-card-${participant.id}">
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                        <!-- Left Column: Daily Progress -->
+                        <div class="lg:col-span-2 bg-white rounded-xl shadow-md p-6 border-t-4 border-indigo-500">
+                            <!-- Participant Header -->
+                            <div class="flex justify-between items-center mb-4 flex-wrap gap-2">
+                                <div class="flex items-center group">
+                                    <input 
+                                        type="text" 
+                                        value="${participant.name}" 
+                                        class="text-2xl font-bold text-gray-800 bg-transparent focus:bg-gray-100 rounded p-1 -m-1 outline-none focus:ring-2 focus:ring-indigo-400"
+                                        data-participant-id="${participant.id}"
+                                        data-action="update-name"
+                                    />
+                                    <button data-action="delete-participant-prompt" data-participant-id="${participant.id}" class="ml-2 text-gray-400 hover:text-red-600 opacity-0 group-hover:opacity-100 transition-opacity" title="Delete Participant">
+                                         <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clip-rule="evenodd"></path></svg>
+                                    </button>
+                                </div>
+                                <div class="flex items-center bg-amber-100 text-amber-800 text-lg font-semibold px-4 py-2 rounded-full">
+                                    <svg class="w-6 h-6 mr-2" fill="currentColor" viewBox="0 0 20 20"><path d="M10 2a8 8 0 100 16 8 8 0 000-16zm1 12a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z"></path></svg>
+                                    ${coins} Coins
+                                </div>
+                            </div>
+                            
+                            <!-- Goals Section -->
+                            <div class="mb-6">
+                                <h3 class="text-lg font-semibold text-gray-700 mb-2">Daily Goals</h3>
+                                <ul id="goals-list-${participant.id}" class="space-y-2 mb-2">
+                                    ${participant.goals.map((goal, index) => `
+                                        <li class="flex items-center group">
+                                            <span class="flex-grow text-gray-600">${goal}</span>
+                                            <button data-action="delete-goal" data-participant-id="${participant.id}" data-goal-index="${index}" class="text-gray-400 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity ml-2">
+                                                <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"></path></svg>
+                                            </button>
+                                        </li>`).join('')}
+                                </ul>
+                                <div class="flex">
+                                    <input type="text" id="goal-input-${participant.id}" class="flex-grow w-full border border-gray-300 rounded-l-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400" placeholder="Add a new goal...">
+                                    <button data-action="add-goal" data-participant-id="${participant.id}" class="bg-indigo-500 text-white font-semibold px-4 py-2 rounded-r-md hover:bg-indigo-600 transition">Add</button>
+                                </div>
+                            </div>
+
+                            <!-- Progress Section -->
+                            <div class="space-y-4">
+                                ${weeksHtml}
+                            </div>
+                        </div>
+                        <!-- Right Column: Trophy Room -->
+                        <div class="lg:col-span-1 bg-white rounded-xl shadow-md p-6 border-t-4 border-amber-400">
+                             <h2 class="text-2xl font-bold text-gray-800 mb-4 text-center">Trophy Room</h2>
+                             <div class="grid grid-cols-2 gap-4">
+                                 ${renderAchievements(participant)}
+                             </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+        
+        function renderAchievements(participant) {
+            const coins = Object.values(participant.progress).filter(day => day.completed).length;
+            const completedWeeks = Array.from({length: TOTAL_WEEKS}, (_, i) => i + 1)
+                .filter(weekNum => {
+                    const daysInWeek = Array.from({length: DAYS_PER_WEEK}, (_, j) => j + 1);
+                    return daysInWeek.every(dayNum => {
+                        const dayId = `w${weekNum}d${dayNum}`;
+                        return participant.progress[dayId] && participant.progress[dayId].completed;
+                    });
+                }).length;
+            
+            const achievementsStatus = {
+                'first_coin': coins >= 1,
+                'ten_coins': coins >= 10,
+                'first_week': completedWeeks >= 1,
+                'five_weeks': completedWeeks >= 5,
+                'twenty_five_days': coins >= 25
+            };
+            
+            return Object.entries(achievements).map(([key, ach]) => `
+                <div class="achievement-card ${achievementsStatus[key] ? 'unlocked' : ''} bg-gray-50 rounded-lg p-4 text-center border">
+                    <div class="text-3xl mb-2">${achievementsStatus[key] ? '🏆' : '🔒'}</div>
+                    <h4 class="font-bold text-gray-800 text-sm">${ach.title}</h4>
+                    <p class="text-xs text-gray-500">${ach.description}</p>
+                </div>
+            `).join('');
+        }
+
+        function renderWeek(participant, weekNum) {
+            let daysHtml = '';
+            let completedDays = 0;
+            for (let dayNum = 1; dayNum <= DAYS_PER_WEEK; dayNum++) {
+                const dayId = `w${weekNum}d${dayNum}`;
+                const dayProgress = participant.progress[dayId] || { goals: [], notes: '', completed: false };
+                if(dayProgress.completed) completedDays++;
+                daysHtml += renderDay(participant, weekNum, dayNum, dayProgress);
+            }
+            const isWeekComplete = completedDays === DAYS_PER_WEEK;
+
+            return `
+                <div class="bg-gray-50 rounded-lg p-4 border border-gray-200">
+                    <details ${weekNum <= 2 ? 'open' : ''}>
+                        <summary class="flex justify-between items-center cursor-pointer font-semibold text-gray-700">
+                            <span>Week ${weekNum}</span>
+                            <div class="week-sticker ${isWeekComplete ? 'visible' : ''}" title="Week Complete!">
+                                <svg class="w-8 h-8 text-green-500" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"></path></svg>
+                            </div>
+                        </summary>
+                        <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+                           ${daysHtml}
+                        </div>
+                    </details>
+                </div>
+            `;
+        }
+
+        function renderDay(participant, weekNum, dayNum, dayProgress) {
+            const dayId = `w${weekNum}d${dayNum}`;
+            const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+            const dayTitle = dayNames[dayNum - 1];
+
+            return `
+                 <div class="day-card border rounded-lg p-3 ${dayProgress.completed ? 'completed' : 'bg-white'}">
+                     <p class="font-semibold text-gray-700 mb-2">${dayTitle} <span class="text-gray-400 font-normal">D${(weekNum - 1) * 5 + dayNum}</span></p>
+                     <div class="space-y-2">
+                         ${participant.goals.map((goal, index) => `
+                             <label class="flex items-center text-sm text-gray-600">
+                                 <input 
+                                     type="checkbox" 
+                                     class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                                     data-action="update-goal-progress"
+                                     data-participant-id="${participant.id}"
+                                     data-day-id="${dayId}"
+                                     data-goal-index="${index}"
+                                     ${dayProgress.goals[index] ? 'checked' : ''}
+                                 >
+                                 <span class="ml-2 truncate" title="${goal}">${goal}</span>
+                             </label>
+                         `).join('')}
+                     </div>
+                     <textarea 
+                         class="w-full text-sm border border-gray-200 rounded-md mt-3 p-2 h-16 resize-none focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                         placeholder="Notes..."
+                         data-action="update-notes"
+                         data-participant-id="${participant.id}"
+                         data-day-id="${dayId}"
+                     >${dayProgress.notes || ''}</textarea>
+                       <div class="mt-2 text-right">
+                           <label class="inline-flex items-center text-sm font-medium ${dayProgress.completed ? 'text-green-700' : 'text-gray-500'}">
+                               <span class="mr-2">Done</span>
+                               <input 
+                                   type="checkbox"
+                                   class="h-5 w-5 rounded border-gray-400 text-green-600 focus:ring-green-500"
+                                   data-action="complete-day"
+                                   data-participant-id="${participant.id}"
+                                   data-day-id="${dayId}"
+                                   ${dayProgress.completed ? 'checked' : ''}
+                               />
+                           </label>
+                       </div>
+                 </div>
+            `;
+        }
+        
+        // --- Modal Logic ---
+        const modalOverlay = document.getElementById('confirm-modal-overlay');
+        const modal = document.getElementById('confirm-modal');
+        const confirmBtn = document.getElementById('confirm-modal-confirm');
+        const cancelBtn = document.getElementById('confirm-modal-cancel');
+        let participantToDeleteId = null;
+
+        function showConfirmModal(title, body, onConfirm) {
+            document.getElementById('confirm-modal-title').textContent = title;
+            document.getElementById('confirm-modal-body').textContent = body;
+            
+            modalOverlay.classList.remove('hidden');
+            setTimeout(() => {
+                modalOverlay.classList.remove('opacity-0');
+                modal.classList.remove('scale-95', 'opacity-0');
+            }, 10);
+            
+            confirmBtn.onclick = () => {
+                onConfirm();
+                hideConfirmModal();
+            };
+        }
+
+        function hideConfirmModal() {
+            modalOverlay.classList.add('opacity-0');
+            modal.classList.add('scale-95', 'opacity-0');
+            setTimeout(() => modalOverlay.classList.add('hidden'), 200);
+        }
+
+        cancelBtn.addEventListener('click', hideConfirmModal);
+        modalOverlay.addEventListener('click', (e) => {
+            if (e.target === modalOverlay) hideConfirmModal();
+        });
+
+
+        // Event Listeners (using event delegation)
+        document.getElementById('app-container').addEventListener('click', (e) => {
+            const target = e.target.closest('[data-action]');
+            if (!target) return;
+
+            const { action, participantId, goalIndex, dayId } = target.dataset;
+            const pId = participantId ? parseInt(participantId) : null;
+
+            switch (action) {
+                case 'switch-profile':
+                    appState.activeParticipantId = pId;
+                    render(); // Re-render to update active tab and card
+                    break;
+                case 'add-participant': {
+                    const newId = Date.now();
+                    const newParticipant = getNewParticipant(newId, appState.participants.length + 1);
+                    appState.participants.push(newParticipant);
+                    appState.activeParticipantId = newId;
+                    saveState();
+                    break;
+                }
+                case 'delete-participant-prompt': {
+                    const participant = appState.participants.find(p => p.id === pId);
+                    if (participant) {
+                        showConfirmModal(
+                            `Delete ${participant.name}?`,
+                            "All progress for this participant will be permanently deleted.",
+                            () => {
+                                appState.participants = appState.participants.filter(p => p.id !== pId);
+                                saveState();
+                            }
+                        );
+                    }
+                    break;
+                }
+                case 'add-goal': {
+                    const participant = appState.participants.find(p => p.id === pId);
+                    const input = document.getElementById(`goal-input-${pId}`);
+                    if (participant && input.value.trim()) {
+                        participant.goals.push(input.value.trim());
+                        input.value = '';
+                        saveState();
+                    }
+                    break;
+                }
+                case 'delete-goal': {
+                    const participant = appState.participants.find(p => p.id === pId);
+                    const gIndex = parseInt(goalIndex);
+                    if (participant) {
+                         participant.goals.splice(gIndex, 1);
+                         Object.values(participant.progress).forEach(day => {
+                             if (day.goals && day.goals.length > gIndex) {
+                                  day.goals.splice(gIndex, 1);
+                             }
+                         });
+                         saveState();
+                    }
+                    break;
+                }
+                case 'complete-day': {
+                    const participant = appState.participants.find(p => p.id === pId);
+                    if (participant) {
+                        if (!participant.progress[dayId]) {
+                             participant.progress[dayId] = { goals: Array(participant.goals.length).fill(false), notes: '', completed: false };
+                        }
+                        participant.progress[dayId].completed = target.checked;
+                        saveState();
+                    }
+                    break;
+                }
+                case 'update-goal-progress': {
+                    const participant = appState.participants.find(p => p.id === pId);
+                    const gIndex = parseInt(goalIndex);
+                    if (participant) {
+                        if (!participant.progress[dayId]) {
+                             participant.progress[dayId] = { goals: Array(participant.goals.length).fill(false), notes: '', completed: false };
+                        }
+                        participant.progress[dayId].goals[gIndex] = target.checked;
+                        saveState();
+                    }
+                    break;
+                }
+            }
+        });
+        
+        // Use 'change' and 'blur' for text inputs to avoid excessive writes
+        document.getElementById('app-container').addEventListener('change', (e) => {
+             const target = e.target.closest('[data-action="update-name"], [data-action="update-notes"]');
+             if (!target) return;
+             
+             const { action, participantId, dayId } = target.dataset;
+             const pId = parseInt(participantId);
+             const participant = appState.participants.find(p => p.id === pId);
+             
+             if (!participant) return;
+
+             switch(action) {
+                 case 'update-name':
+                     participant.name = target.value;
+                     saveState().then(renderTabs); // Update tabs after saving
+                     break;
+                 case 'update-notes':
+                     if (!participant.progress[dayId]) {
+                         participant.progress[dayId] = { goals: Array(participant.goals.length).fill(false), notes: '', completed: false };
+                     }
+                     participant.progress[dayId].notes = target.value;
+                     saveState();
+                     break;
+             }
+        });
+
+
+        // Firebase Authentication and Data Loading
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                onSnapshot(challengeDocRef, (docSnap) => {
+                    try {
+                        if (docSnap.exists()) {
+                            const loadedData = docSnap.data();
+                            const defaultState = getDefaultState();
+                            appState = { ...defaultState, ...loadedData };
+
+                            // **FIX 1**: Ensure participants is always a valid array.
+                            if (!Array.isArray(appState.participants)) {
+                                appState.participants = defaultState.participants;
+                            }
+
+                            // **FIX 2**: Sanitize each participant to ensure it has all required properties.
+                            appState.participants = appState.participants.map((p, index) => {
+                                const defaultParticipant = { id: Date.now(), name: 'Participant', goals: [], progress: {} };
+                                return {
+                                    id: p.id ?? defaultParticipant.id + index,
+                                    name: p.name ?? defaultParticipant.name,
+                                    goals: Array.isArray(p.goals) ? p.goals : defaultParticipant.goals,
+                                    progress: typeof p.progress === 'object' && p.progress !== null ? p.progress : defaultParticipant.progress,
+                                };
+                            });
+                             // **FIX 3**: Ensure activeParticipantId is valid
+                            if (!appState.participants.some(p => p.id === appState.activeParticipantId)) {
+                                appState.activeParticipantId = appState.participants.length > 0 ? appState.participants[0].id : null;
+                            }
+                            
+                            render();
+                        } else {
+                            console.log("No challenge data found. Creating new board.");
+                            appState = getDefaultState();
+                            appState.activeParticipantId = appState.participants.length > 0 ? appState.participants[0].id : null;
+                            saveState(); 
+                        }
+                    } catch (error) {
+                        console.error("Error processing data, falling back to default state:", error);
+                        // If there's any error, load the default state so the app doesn't get stuck.
+                        appState = getDefaultState();
+                        render();
+                    }
+                }, (error) => {
+                    console.error("Error listening to document:", error);
+                    document.getElementById('loader').innerHTML = '<p class="text-red-500 font-semibold">Error connecting to the challenge board. Please refresh the page.</p>';
+                });
+            }
+        });
+
+        // Sign in flow
+        (async () => {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                console.error("Authentication failed:", error);
+                document.getElementById('loader').innerText = "Could not connect to the challenge board. Please refresh.";
+            }
+        })();
+
+    </script>
+</body>
+</html>
